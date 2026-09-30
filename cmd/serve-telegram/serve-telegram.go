@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -149,15 +150,17 @@ func (va VerbArguments) Execute() {
 	})
 
 	done := make(chan struct{})
+	var closeOnce sync.Once
+	stop := func() { closeOnce.Do(func() { close(done) }) }
 	bot.Handle("/kill", func(c telegram.Context) error {
 		if va.Killable {
-			_, err = bot.Send(c.Sender(), "Shutting down")
+			_, err := bot.Send(c.Sender(), "Shutting down")
 			if err != nil {
 				log.Println(err)
 			}
-			close(done)
+			stop()
 		} else {
-			_, err = bot.Send(c.Sender(), "Server cannot be killed remotely")
+			_, err := bot.Send(c.Sender(), "Server cannot be killed remotely")
 			if err != nil {
 				log.Println(err)
 			}
@@ -173,7 +176,7 @@ func (va VerbArguments) Execute() {
 
 	go func() {
 		bot.Start()
-		close(done)
+		stop()
 	}()
 
 	// when interrupted, stop and wait until done

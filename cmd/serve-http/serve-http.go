@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/maxime915/waker/pkg/waker"
 )
@@ -16,7 +17,7 @@ type VerbArguments struct {
 	BindingAddress string `goptions:"--bind, description='Binding address & port for the HTTP server'"`
 	Verbose        bool   `goptions:"-v, --verbose, description='Print server information on startup'"`
 	Killable       bool   `goptions:"--killable, description='Creates a /kill route to terminate the server'"`
-	Target         string `goptions:"-t, --target, obligatory, description='A CLS of MAC address to wake up'"`
+	Target         string `goptions:"-t, --target, obligatory, description='A comma-separated list of MAC addresses to wake up'"`
 	Broadcast      string `goptions:"--broadcast, description='Broadcast address & port to send the packet'"`
 }
 
@@ -51,6 +52,53 @@ func badRequest(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// newMux builds the HTTP routes. stop is called on an authorized /kill and may
+// be called several times.
+func newMux(targetLst []string, broadcast string, killable bool, stop func()) *http.ServeMux {
+	mux := http.NewServeMux()
+
+	// default route : OK if only 1 target only
+	if len(targetLst) == 1 {
+		mux.HandleFunc("/wake", wakerFn(targetLst[0], broadcast))
+	} else {
+		mux.HandleFunc("/wake", badRequest)
+	}
+
+	// add a distinct route for each target
+	for _, target := range targetLst {
+		mux.HandleFunc(fmt.Sprintf("/wake/%s", target), wakerFn(target, broadcast))
+	}
+
+	mux.HandleFunc("/kill", func(w http.ResponseWriter, r *http.Request) {
+		log.Println("kill-request", "host:", r.Host, "url:", r.URL.String(), "killable:", killable)
+		if killable {
+			w.WriteHeader(http.StatusOK)
+			_, err := fmt.Fprintln(w, "200 - shutting down")
+			if err != nil {
+				log.Println(err)
+			}
+			stop()
+		} else {
+			w.WriteHeader(http.StatusBadRequest)
+			_, err := fmt.Fprintln(w, "400 - server cannot be killed remotely")
+			if err != nil {
+				log.Println(err)
+			}
+		}
+	})
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		log.Println("bad request", r.URL.String())
+		w.WriteHeader(http.StatusBadRequest)
+		_, err := fmt.Fprintln(w, "400 - bad request: this route is not implemented")
+		if err != nil {
+			log.Println(err.Error())
+		}
+	})
+
+	return mux
+}
+
 func (va VerbArguments) Execute() {
 
 	var lastError error
@@ -83,47 +131,9 @@ func (va VerbArguments) Execute() {
 		fmt.Println("\tbroadcast", va.Broadcast)
 	}
 
-	mux := http.NewServeMux()
-
-	// default route : OK if only 1 target only
-	if len(targetLst) == 1 {
-		mux.HandleFunc("/wake", wakerFn(targetLst[0], va.Broadcast))
-	} else {
-		mux.HandleFunc("/wake", badRequest)
-	}
-
-	// add a distinct route for each target
-	for _, target := range targetLst {
-		mux.HandleFunc(fmt.Sprintf("/wake/%s", target), wakerFn(target, va.Broadcast))
-	}
-
 	done := make(chan struct{})
-	mux.HandleFunc("/kill", func(w http.ResponseWriter, r *http.Request) {
-		log.Println("kill-request", "host:", r.Host, "url:", r.URL.String(), "killable:", va.Killable)
-		if va.Killable {
-			w.WriteHeader(http.StatusOK)
-			_, err := fmt.Fprintln(w, "200 - shutting down")
-			if err != nil {
-				log.Println(err)
-			}
-			close(done)
-		} else {
-			w.WriteHeader(http.StatusBadRequest)
-			_, err := fmt.Fprintln(w, "400 - server cannot be killed remotely")
-			if err != nil {
-				log.Println(err)
-			}
-		}
-	})
-
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		log.Println("bad request", r.URL.String())
-		w.WriteHeader(http.StatusBadRequest)
-		_, err := fmt.Fprintln(w, "400 - bad request: this route is not implemented")
-		if err != nil {
-			log.Println(err.Error())
-		}
-	})
+	var closeOnce sync.Once
+	mux := newMux(targetLst, va.Broadcast, va.Killable, func() { closeOnce.Do(func() { close(done) }) })
 
 	go func() {
 		log.Fatal(http.Serve(listener, mux))
