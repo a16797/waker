@@ -43,11 +43,14 @@ func main() {
 	}
 	goptions.ParseAndFail(&options)
 
-	log.SetOutput(&lumberjack.Logger{
-		Filename:   options.LogFile,
-		MaxSize:    50,
-		MaxBackups: 3,
-	})
+	// without --logfile, keep the default stderr output
+	if len(options.LogFile) > 0 {
+		log.SetOutput(&lumberjack.Logger{
+			Filename:   options.LogFile,
+			MaxSize:    50,
+			MaxBackups: 3,
+		})
+	}
 
 	if options.Version {
 		fmt.Println("waker version 0.3")
