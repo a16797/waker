@@ -1,16 +1,18 @@
-waker:		main.go
-	go build -o $@
+SRC := $(shell find . -name '*.go' -not -name '*_test.go')
 
-piwaker:	main.go
-	env GOOS=linux GOARCH=arm GOARM=5 go build -o $@
+waker:		$(SRC)
+	go build -o $@ ./cmd/waker
+
+piwaker:	$(SRC)
+	env GOOS=linux GOARCH=arm GOARM=5 go build -o $@ ./cmd/waker
 
 .PHONY: vet
-vet:	main.go waker_test.go
+vet:
 	go vet ./...
 
 .PHONY: test
-test:	main.go waker_test.go
-	go test ./...
+test:
+	go test -race ./...
 
 .PHONY: all
 all:	waker piwaker

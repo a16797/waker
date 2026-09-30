@@ -16,75 +16,92 @@ The waker server receives an HTTP request and broadcast the magic packet on the 
 
 ## Installation
 
-`go install github.com/maxime915/waker@latest`
+`go install github.com/maxime915/waker/cmd/waker@latest`
 
 ## Usage
 
-```sh
-Usage of waker:
-  -address string
-    	server binding address (with port) (default ":0")
-  -broadcast string
-    	UDP address to send the datagram to (with port) (default "192.168.0.255:9")
-  -killable
-    	allow the route /kill to work (default true)
-  -target string
-    	6 bytes MAC address of the target
-  -verbose
-    	gives more network information at start-up
+```
+Usage: waker [global options] <verb> [verb options]
+
+Global options:
+        -v, --version    Print version
+        -h, --help       Show this help
+            --logfile    Rolling log files
+
+Verbs:
+    remote-http:
+        -n, --hostname   Hostname or address (with port) of the HTTP server (*)
+        -t, --target     Target to wake. Will wake the default if not provided
+    send-wol:
+        -t, --target     MAC address to wake up (*)
+        -b, --broadcast  Broadcast address & port to send the packet (default: 192.168.0.255:9)
+    serve-http:
+            --bind       Binding address & port for the HTTP server (default: 0:0)
+        -v, --verbose    Print server information on startup
+            --killable   Creates a /kill route to terminate the server
+        -t, --target     A comma-separated list of MAC addresses to wake up (*)
+            --broadcast  Broadcast address & port to send the packet (default: 192.168.0.255:9)
+    serve-telegram:
+            --token      Telegram API token for the bot (*)
+        -v, --verbose    Print server information on startup
+            --killable   Creates a /kill route to terminate the server
+        -t, --target     MAC address to wake up (*)
+        -b, --broadcast  Broadcast address & port to send the packet (default: 192.168.0.255:9)
+            --store-path Path to store bot data
+            --in-memory  Do not use disk to retain bot data
 ```
 
-A few notes:
-- To use the default value for the address, set `-verbose` to see which port is being listened to.
-- `broadcast` may be something other than a broadcast address, if that use fits your need
-- `target` is mandatory to build the magic packet, no default value can be useful
-- while it is possible to set the address using `waker -address :0 ...` it is mandatory to use the equal sign for the boolean flags (e.g. `waker -killable=false ...`).
+Logs are written to stderr, unless `--logfile` is given (rotated, 50 MB, 3 backups).
 
-Access with `GET http://addr:port/wake`, the success message is "200 - Magic packet sent", if any error that couldn't be detected at startup occurs, "500 - Error while sending magic packet" is returned.
+### serve-http
 
-To remotely kill the server, send `GET http://addr:port/kill`, if the server is killable the response is "200 - shutting down" otherwise it is "400 - server cannot be killed remotely".
+- `GET /wake/<MAC>` wakes one of the configured targets (the MAC must be written exactly as given to `--target`).
+- `GET /wake` wakes the target if only one is configured, and returns 400 otherwise.
+- `GET /kill` stops the server if `--killable` is set, and returns 400 otherwise.
+
+Success returns "200 - Magic packet sent"; a send failure returns "500 - Error while sending magic packet (see logs)".
+
+**Warning:** the HTTP server has no authentication. Do not expose it outside a trusted network.
+
+### serve-telegram
+
+A Telegram bot with the commands `/wake`, `/info` and `/kill`. The first chat that talks to the bot becomes its only authorized user (stored in `--store-path`, or in memory with `--in-memory`).
 
 ## Example
 
 ```sh
-$ waker -target 00:00:00:00:00:00 -address ":900" -verbose &
-[1] 39757
+$ waker serve-http -t 00:00:00:00:00:00 --bind ":9009" -v --killable &
 waker is running, killable: true
-	TCP socket [::]:900
-	MAC target 00:00:00:00:00:00
-	UDP target 192.168.0.255:9
-$ curl ":900/wake"
+	TCP socket [::]:9009
+	target list [00:00:00:00:00:00]
+	broadcast 192.168.0.255:9
+$ waker remote-http -n localhost:9009
 200 - Magic packet sent
-$ curl ":900/kill"
+$ curl localhost:9009/kill
 200 - shutting down
-[1]  + 39757 done       waker -target 00:00:00:00:00:00 -address ":900" -verbose
 ```
-
-waker sends the UDP datagram to launch the WakeOnLan procedure on the interface 00:00:00:00:00:00. The datagram is sent on the broadcast address of the local subnet (192.168.0.255:9) by default.
 
 ## Building
 
-There are two target: "waker" and "piwaker". The first one is the default for the locall architecture and the second one is targeted towards Raspberry Pi. `make all` builds both version.
-
-made with go1.16
+`make waker` builds for the local architecture, `make piwaker` builds for Raspberry Pi (ARMv5), and `make all` builds both. `make test` runs the tests with the race detector.
 
 ## Example of simple plug&play configuration
 
 If your waker server needs only one instance of `waker` running at once, here is a simple configuration for plug-and-play usage. This supposes the logged-in user is not sudoers and has auto-login. Git and Go must be installed beforehand.
 
-- `go install github.com/maxime915/waker@latest`
+- `go install github.com/maxime915/waker/cmd/waker@latest`
 - edit `.profile` or equivalent to add
 
 ```sh
 if ! pidof waker; then
-    waker -target 00:00:00:00:00:00 -address 192.168.0.27:9009 2> errs.log &
+    waker --logfile waker.log serve-http -t 00:00:00:00:00:00 --bind 192.168.0.27:9009 &
 fi
 ```
 - waker will now start at every login (if no instance is running).
 
 ## Log-able errors
 
-While waker is built with safety concerns in mind, some errors might still come up at run-time and be logged to stderr, here are the main causes : 
+While waker is built with safety concerns in mind, some errors might still come up at run-time and be logged (to stderr, or to `--logfile`), here are the main causes : 
 - inability to write an UDP datagram to the broadcast address
 - inability to write an HTTP response
 - any error from `http.Serve`
